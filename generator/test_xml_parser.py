@@ -201,7 +201,7 @@ class StoredPageTests(APITestCase):
         self.assertIn('<Text>&ref;</Text>', written)
         self.assertIn(f'<Menu xml_page_id="{copy.pk}"/>', written)
         self.assertIn('<Meta name="title" content="copy"/>', written)
-        self.assertIn('<Image src=""/>', written)
+        self.assertIn('<Image src="./assets/a.png"/>', written)
 
     def duplicate(self, page, title):
         admin = ChakraUser.objects.create(username='admin', email='admin@iitr.ac.in', is_chakra_admin=True)

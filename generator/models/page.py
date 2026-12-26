@@ -15,6 +15,7 @@ from confman.models import Shorturl
 from filemanager.models import File, Folder
 from filemanager.utils.file import create_file
 from generator.models.menu import Menu
+from generator.utils.images import copy_legacy_images
 from generator.utils.transpiler import generate_html, get_html_folder_from_xml_folder
 
 XML_FILE_REGEX = r'\.xml$'
@@ -86,7 +87,7 @@ class XMLPage(models.Model):
         if self.file:
             page_path = self.file.relative_path
             page_path = page_path.replace('.xml', '.html')
-            page_path = page_path.strip('XML')
+            page_path = page_path.removeprefix('XML')
             link = f'{IITR_BASE_WEBSITE}{page_path}'
         else:
             link = 'None (publish page to view link)'
@@ -94,38 +95,17 @@ class XMLPage(models.Model):
 
     def check_ancestor_folder(self, parent_folder):
         folder = self.get_folder
-        while folder is not None:
-            if folder == parent_folder:
-                return True
-            folder = folder.parent
-        return False
+        return (
+            folder is not None and parent_folder is not None and folder.ancestors().filter(pk=parent_folder.pk).exists()
+        )
 
     @property
     def get_node_maintainers_permissions(self):
-        folder = self.get_folder
-        ct_folder = ContentType.objects.get_for_model(Folder)
-        node_maintainers = Permission.objects.none()
-        while folder.parent.parent is not None:
-            node_maintainers |= Permission.objects.filter(
-                content_type=ct_folder, object_id=folder.pk, role=NODE_MAINTAINER
-            )
-            folder = folder.parent
-
-        node_maintainers |= Permission.objects.filter(content_type=ct_folder, object_id=folder.pk, role=NODE_MAINTAINER)
-
-        return node_maintainers.distinct()
+        return self.get_folder.maintainers.filter(role=NODE_MAINTAINER)
 
     @property
     def maintainers(self):
-        folder = self.get_folder
-        ct_folder = ContentType.objects.get_for_model(Folder)
-        maintainers = Permission.objects.none()
-        while folder.parent.parent is not None:
-            maintainers |= Permission.objects.filter(content_type=ct_folder, object_id=folder.pk, role=NODE_MAINTAINER)
-            folder = folder.parent
-
-        maintainers |= Permission.objects.filter(content_type=ct_folder, object_id=folder.pk, role=NODE_MAINTAINER)
-
+        maintainers = self.get_node_maintainers_permissions
         ct_page = ContentType.objects.get_for_model(XMLPage)
         maintainers |= Permission.objects.filter(content_type=ct_page, object_id=self.id, role=PAGE_MAINTAINER)
         return maintainers.distinct()
@@ -217,6 +197,7 @@ class XMLPage(models.Model):
             return (False, 'Error creating Page')
 
         xml_node = self.get_folder.path
+        copy_legacy_images(xml_file.path, os.path.join(page_obj.get_folder.path, 'assets'))
         sync_page_images(self)
         self._queue_search_indexing()
 

@@ -45,14 +45,13 @@ class ValidNodesApiView(APIView):
                 parent_subfolders = set()
                 while curr_folder.parent.parent is not None:
                     curr_folder = curr_folder.parent
-                node_dict[curr_folder.folder_name] = set()
                 self.get_folders(perm.folders.get(), parent_subfolders)
-                for item in iter(parent_subfolders):
-                    node_dict[curr_folder.folder_name].add(item)
+                # Two nodes under one top-level node share a list: add to it.
+                node_dict.setdefault(curr_folder.folder_name, set()).update(parent_subfolders)
 
         for key in node_dict.keys():
             lt = []
-            for item in node_dict[key]:
+            for item in sorted(node_dict[key]):
                 parent_node_dict = {'id': item[1], 'name': item[0]}
                 lt.append(parent_node_dict)
             node_dict[key] = lt

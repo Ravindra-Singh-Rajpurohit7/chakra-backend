@@ -76,7 +76,7 @@ class Command(BaseCommand):
         self.dry_run = options['dry_run']
         self.sources = self.rewritten = self.skipped = 0
         pages = XMLPage.objects.select_related('file__folder', 'draft_file__folder', 'page__file__folder')
-        for page in pages.iterator():
+        for page in pages.order_by('pk').iterator():
             self.migrate_page(page)
         prefix = 'Dry run' if self.dry_run else 'Complete'
         self.stdout.write(f'{prefix}: {self.sources} image sources, {self.rewritten} documents, {self.skipped} skipped')
@@ -86,6 +86,17 @@ class Command(BaseCommand):
         documents = sources.copy()
         if page.page and page.page.file:
             documents.append(Path(page.page.path))
+        # Check the whole page before importing files or rewriting any of its documents.
+        contents = {}
+        for path in documents:
+            if not path.is_file() or path.is_symlink():
+                continue
+            try:
+                contents[path] = path.read_bytes().decode('utf-8')
+            except UnicodeDecodeError:
+                self.stderr.write(f'Page {page.pk}: skipping non-UTF-8 file {path}')
+                self.skipped += 1
+                return
         directories = asset_directories(documents)
         urls = {}
 
@@ -114,10 +125,7 @@ class Command(BaseCommand):
                 if source.is_file():
                     resolve(name, directory)
 
-        for path in documents:
-            if not path.is_file() or path.is_symlink():
-                continue
-            text = path.read_bytes().decode('utf-8')
+        for path, text in contents.items():
             changes = []
             for start, end, name in LegacyReferences(text).references:
                 url = resolve(name, path.parent / 'assets')

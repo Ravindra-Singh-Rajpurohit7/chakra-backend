@@ -1,5 +1,7 @@
 from django.contrib.contenttypes.models import ContentType
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q, Value
+from django.db.models.functions import Concat
+from django.db.models.lookups import StartsWith
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -72,23 +74,12 @@ class UserPermissionsViewset(viewsets.ViewSet):
 
         else:
             # For Josh Users and Node Maintainers
-            ct = ContentType.objects.get_for_model(Folder)
             try:
                 folder_obj = Folder.objects.get(pk=pk)
             except Folder.DoesNotExist:
                 return Response({'msg': f'Folder with id {pk} does not exist'}, status=status.HTTP_404_NOT_FOUND)
 
-            permissions = Permission.objects.none()
-
-            while folder_obj.parent.parent is not None:
-                permissions |= Permission.objects.filter(
-                    content_type=ct,
-                    object_id=folder_obj.pk,
-                    role=role,
-                )
-                folder_obj = folder_obj.parent
-
-            permissions |= Permission.objects.filter(content_type=ct, object_id=folder_obj.pk, role=role)
+            permissions = folder_obj.maintainers.filter(role=role)
 
         serializer = PermissionSerializer(permissions, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -214,15 +205,11 @@ class UserPermissionsViewset(viewsets.ViewSet):
         if user.is_chakra_admin:
             folders = Folder.objects.filter(parent__folder_name=XML_FOLDER)
         else:
-            ct = ContentType.objects.get(model='folder')
-            permissions = Permission.objects.filter(user=user, content_type=ct, role=NODE_MAINTAINER)
-            folders = Folder.objects.none()
-            for permission in permissions:
-                folders |= permission.folders.all()
-        all_folders = folders
-        for folder in folders:
-            all_folders |= folder.descendents
-        all_folders.distinct()
+            folders = Folder.objects.filter(permissions__user=user, permissions__role=NODE_MAINTAINER)
+        roots = folders.filter(
+            Q(pk=OuterRef('pk')) | StartsWith(OuterRef('path_cache'), Concat('path_cache', Value('/')))
+        )
+        all_folders = Folder.objects.filter(Exists(roots))
         serializer = RootFolderSerializer(all_folders, many=True)
         return Response(serializer.data)
 

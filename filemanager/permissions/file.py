@@ -41,12 +41,7 @@ class HasFileOwnerPermission(permissions.IsAuthenticated):
         if user.id in persons:
             return True
         folder = obj.folder
-        while folder:
-            persons = folder.permissions.filter(role=JOSH_USER).values_list('user', flat=True).distinct()
-            if user.id in persons:
-                return True
-            folder = folder.parent
-        return False
+        return folder.ancestors().filter(permissions__role=JOSH_USER, permissions__user=user).exists()
 
 
 class HasFileUploadPermission(permissions.IsAuthenticated):

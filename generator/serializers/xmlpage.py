@@ -30,7 +30,7 @@ class XMLPageSerializer(serializers.ModelSerializer):
         if obj.file:
             page_path = obj.file.relative_path
             page_path = page_path.replace('.xml', '.html')
-            page_path = page_path.strip('XML')
+            page_path = page_path.removeprefix('XML')
             link = f'{IITR_BASE_WEBSITE}{page_path}'
             return link
 

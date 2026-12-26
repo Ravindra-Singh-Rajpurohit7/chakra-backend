@@ -1,5 +1,6 @@
 import os
 
+from django.conf import settings
 from django.core.cache import cache
 from django.http import HttpResponse
 from rest_framework import status
@@ -10,6 +11,7 @@ from rest_framework.views import APIView
 from generator.constants import CACHE_PREVIEW_TIMEOUT
 from generator.models import XMLPage
 from generator.permissions.page import IsNodeOrPageMaintainer
+from generator.utils.images import copy_legacy_images
 from generator.utils.transpiler import generate_html
 
 
@@ -67,4 +69,5 @@ class PreviewDraftPageView(APIView):
                 return Response({'msg': str(e)}, status=status.HTTP_400_BAD_REQUEST)
             cache.set(cache_key, html_content, CACHE_PREVIEW_TIMEOUT)
 
+        copy_legacy_images(input_xml_path, settings.PREVIEW_IMAGE_PATH)
         return HttpResponse(html_content, content_type='text/html')

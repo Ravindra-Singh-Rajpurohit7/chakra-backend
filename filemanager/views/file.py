@@ -1,10 +1,9 @@
-import mimetypes
 import os
 import shutil
 import zipfile
 from pathlib import PurePosixPath
 
-from django.http import HttpResponse
+from django.http import FileResponse, HttpResponse
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
@@ -22,6 +21,7 @@ from filemanager.utils.check_mime_type import has_mime_type
 from filemanager.utils.check_permission import check_permission
 from filemanager.utils.copy_folder import shift_single_folder
 from filemanager.utils.file import create_file
+from filemanager.utils.request_params import BAD_DESTINATION, NO_NEW_NAME, read_destination, read_new_name
 from filemanager.utils.sanitize_filename import sanitize
 
 
@@ -199,15 +199,16 @@ class FileView(
 
     @action(methods=['post'], detail=True, url_name='copy_file', url_path='copy_file')
     def copy(self, request, pk):
-        data = request.data
-        destination = int(data.get('destination', None))
+        destination_id = read_destination(request)
+        if destination_id is None:
+            return HttpResponse(BAD_DESTINATION, status=status.HTTP_400_BAD_REQUEST)
         try:
             file = File.objects.get(pk=pk)
         except File.DoesNotExist:
             return HttpResponse('file doesnot found', status=status.HTTP_400_BAD_REQUEST)
         self.check_object_permissions(self.request, file)
         try:
-            folder = Folder.objects.get(pk=destination)
+            folder = Folder.objects.get(pk=destination_id)
         except Folder.DoesNotExist:
             return HttpResponse('destination folder doesnot found', status=status.HTTP_400_BAD_REQUEST)
         check_permission(self.request, self, HasFolderOwnerPermission, folder)
@@ -226,8 +227,9 @@ class FileView(
 
     @action(methods=['post'], detail=True, url_name='move_file', url_path='move_file')
     def move(self, request, pk):
-        data = request.data
-        destination_id = int(data.get('destination', None))
+        destination_id = read_destination(request)
+        if destination_id is None:
+            return HttpResponse(BAD_DESTINATION, status=status.HTTP_400_BAD_REQUEST)
         try:
             file = File.objects.get(pk=pk)
         except File.DoesNotExist:
@@ -256,10 +258,9 @@ class FileView(
 
     @action(methods=['post'], detail=True, url_name='rename_file', url_path='rename_file')
     def rename(self, request, pk):
-        data = dict(request.data)
-        new_name = data.get('new_name', None)
-        if new_name:
-            new_name = new_name[0]
+        new_name = read_new_name(request)
+        if new_name is None:
+            return HttpResponse(NO_NEW_NAME, status=status.HTTP_400_BAD_REQUEST)
         try:
             file = File.objects.get(pk=pk)
         except File.DoesNotExist:
@@ -298,12 +299,12 @@ class FileView(
         except File.DoesNotExist:
             return HttpResponse('file not found', status=status.HTTP_400_BAD_REQUEST)
         self.check_object_permissions(request, file)
-        filepath = file.path
-        path = open(filepath, 'rb')
-        mime_type, _ = mimetypes.guess_type(filepath)
-        response = HttpResponse(path, content_type=mime_type)
-        response['Content-Disposition'] = 'attachment; filename=%s' % file.file_name
-        return response
+        try:
+            handle = open(file.path, 'rb')
+        except FileNotFoundError:
+            return HttpResponse('file is missing on the server', status=status.HTTP_404_NOT_FOUND)
+        # FileResponse sends the file in pieces and quotes the name, as the folder download does.
+        return FileResponse(handle, as_attachment=True, filename=file.file_name)
 
     @action(methods=['get'], detail=False, url_name='get_root_files', url_path='get_root_files')
     def get_root_files(self, request):

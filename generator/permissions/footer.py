@@ -45,17 +45,6 @@ class FooterPermission(IsAuthenticated):
         if user.is_chakra_admin:
             return True
 
-        ct = ContentType.objects.get(model='folder')
-
         if request.method in ['GET', 'PUT', 'PATCH', 'DELETE']:
-            parent_folder = obj.folder
-            # Walk up the folder hierarchy to check permissions
-            folder = parent_folder
-            while folder is not None:
-                if Permission.objects.filter(
-                    Q(user=user) & Q(content_type=ct) & Q(object_id=folder.id) & Q(role=NODE_MAINTAINER)
-                ).exists():
-                    return True
-                folder = folder.parent
-
+            return obj.folder.ancestors().filter(permissions__role=NODE_MAINTAINER, permissions__user=user).exists()
         return False

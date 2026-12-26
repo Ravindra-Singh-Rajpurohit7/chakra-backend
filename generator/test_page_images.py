@@ -23,6 +23,7 @@ from generator.tasks import write_xml_hindi
 from generator.test_images import make_image
 from generator.utils.images import page_images, to_webp
 from generator.utils.page_assets import sync_page_images
+from generator.utils.parse_xml import parse_xml_file
 
 LOCMEM = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}
 OLD_PREFIX = sha256(b'6776').hexdigest()  # images saved while the page had another pk
@@ -187,6 +188,21 @@ class MigratePageImagesTests(PageImagesTestMixin, APITestCase):
         Path(self.xml_assets).symlink_to(Path(self.xml_folder.path, 'originals'))
         self.assertIn('0 image sources', self.migrate())
 
+    def test_bad_encoding_skips_the_whole_page_and_migrates_the_next(self):
+        bad = Path(self.page.page.path)
+        bad.write_bytes(b'\xff')
+        original = Path(self.page.file.path).read_bytes()
+        good = XMLPage.objects.create(title='Next', file=create_file(self.xml_folder, 'Next.xml'))
+        Path(good.file.path).write_bytes(original)
+
+        report = self.migrate()
+        self.assertIn(f'Page {self.page.pk}: skipping non-UTF-8 file {bad}', report)
+        self.assertIn('1 skipped', report)
+        self.assertEqual(bad.read_bytes(), b'\xff')
+        self.assertEqual(Path(self.page.file.path).read_bytes(), original)
+        self.assertFalse(self.page.images.exists())
+        self.assertIn(good.images.get().asset.file.url, Path(good.file.path).read_text())
+
     def test_uses_html_backup_when_only_published_copy_survives(self):
         Path(self.xml_assets, self.old).rename(Path(self.html_assets, self.old))
         self.migrate()
@@ -282,6 +298,23 @@ class SharedImageTests(PageImagesTestMixin, APITestCase):
         self.assertFalse(Path(self.asset.file.path).exists())
         self.assertFalse(Asset.objects.exists())
 
+    @override_settings(IITR_BASE_WEBSITE='https://iitr.ac.in', CMSREDESIGN_BASE_URL='https://cms.channeli.in')
+    def test_local_absolute_urls_keep_the_file_alive_but_external_hosts_do_not(self):
+        other = XMLPage.objects.create(title='Other', file=create_file(self.xml_folder, 'Other.xml'))
+        src = self.asset.file.url
+        for host in ('https://iitr.ac.in.example.org', 'https://[bad', 'https://iitr.ac.in@external.org'):
+            Path(other.file.path).write_text(f'<HTML><Image src="{host}{src}"/></HTML>')
+            sync_page_images(other)
+            self.assertFalse(other.images.exists())
+        for host in ('//cms.channeli.in', 'https://IITR.ac.in'):
+            Path(other.file.path).write_text(f'<HTML><Image src="{host}{src}?v=2#image"/></HTML>')
+            sync_page_images(other)
+            self.assertEqual(other.images.get().asset, self.asset)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.page.images.all().delete()
+        self.assertTrue(Path(self.asset.file.path).is_file())
+        self.assertEqual(other.images.get().asset, self.asset)
+
     def test_pasted_url_is_retained_until_both_versions_drop_it(self):
         other = XMLPage.objects.create(title='Other', file=create_file(self.xml_folder, 'Other.xml'))
         src = self.asset.file.url
@@ -340,3 +373,118 @@ class SharedImageTests(PageImagesTestMixin, APITestCase):
         Path(self.page.file.path).write_text('<HTML>')
         sync_page_images(self.page)
         self.assertTrue(self.page.images.filter(asset=self.asset).exists())
+
+
+@override_settings(CACHES=LOCMEM)
+class LegacyImageTests(PageImagesTestMixin, APITestCase):
+    def setUp(self):
+        super().setUp()
+        self.client.force_authenticate(user=grant(self.xml_folder, NODE_MAINTAINER, Folder))
+        self.source = Path(self.xml_assets, self.old)
+        self.source.write_bytes(b'unsupported image')
+        self.migrate()
+        self.assertIn(f'./assets/{self.old}', Path(self.page.file.path).read_text())
+
+    def assert_only_legacy_image(self, folder):
+        self.assertEqual(os.listdir(folder), [self.old])
+        self.assertEqual(Path(folder, self.old).read_bytes(), self.source.read_bytes())
+
+    @patch('generator.views.preview.generate_html', return_value=b'<html/>')
+    def test_preview_copies_only_remaining_references_and_refreshes_changed_files(self, generate):
+        with override_settings(PREVIEW_IMAGE_PATH=self.preview_dir):
+
+            def preview():
+                self.assertEqual(self.client.get('/generator/preview/', {'xml_page_pk': self.page.pk}).status_code, 200)
+                self.assert_only_legacy_image(self.preview_dir)
+
+            preview()
+            with patch('shutil.copyfile') as copy:
+                preview()
+                copy.assert_not_called()
+            self.source.write_bytes(b'updated')
+            preview()
+            generate.assert_called_once()
+
+    @patch('generator.models.page.generate_html')
+    @patch.object(XMLPage, '_queue_search_indexing')
+    def test_republish_copies_only_remaining_references(self, _index, _generate):
+        encoded = self.old.replace(' ', '%20')
+        Path(self.xml_assets, 'link.jpg').symlink_to(self.source)
+        Path(self.page.file.path).write_text(
+            f'<HTML><Image src="./assets/{encoded}?v=2#section"/>'
+            '<Image src="./assets/link.jpg"/><Image src="./assets/..%2FHome.xml"/></HTML>'
+        )
+        ok, message = self.page.publish(republish=True)
+        self.assertTrue(ok, message)
+        self.assert_only_legacy_image(self.html_assets)
+
+    @patch('generator.views.xmlpage.write_xml_hindi')
+    def test_hindi_conversion_copies_only_remaining_references(self, write):
+        write.delay.return_value.id = 'translation'
+        hindi = Folder.objects.create(folder_name='Hindi', parent=self.xml_folder.parent)
+        node = Folder.objects.create(folder_name='ECE', parent=hindi)
+        response = self.client.post(f'/generator/xml_pages/{self.page.pk}/convert_hindi/')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assert_only_legacy_image(Path(node.path, 'assets'))
+
+
+@override_settings(CACHES=LOCMEM)
+class DuplicatePageImageTests(PageImagesTestMixin, APITestCase):
+    def setUp(self):
+        super().setUp()
+        self.client.force_authenticate(user=grant(self.xml_folder, NODE_MAINTAINER, Folder))
+
+    def duplicate(self, body):
+        Path(self.page.file.path).write_text(f'<HTML><Body>{body}</Body></HTML>')
+        self.migrate()
+        response = self.client.post(f'/generator/xml_pages/{self.page.pk}/duplicate_page/', {'title': 'Copy'})
+        self.assertEqual(response.status_code, 201, response.data)
+        return XMLPage.objects.get(pk=response.data['duplicate_id'])
+
+    def sources(self, page):
+        tree = parse_xml_file((page.file or page.draft_file).path)
+        return [element.get('src') for element in tree.iter('Image', 'FluidImage')]
+
+    def test_copy_shows_the_same_images_without_another_file(self):
+        copy = self.duplicate(f'<Image src="./assets/{self.own}"/><FluidImage src="./assets/{self.old}"/>')
+        self.assertEqual(self.sources(copy), self.sources(self.page))
+        self.assertCountEqual(
+            copy.images.values_list('asset__file', flat=True), self.page.images.values_list('asset__file', flat=True)
+        )
+        self.assertEqual(len(os.listdir(Path(settings.MEDIA_ROOT, 'assets'))), 2)
+        self.assertCountEqual(os.listdir(self.xml_assets), [self.old, self.own, 'unrelated.png'])
+
+    def assert_survives_deletion(self, deleted, remaining):
+        asset = remaining.images.get(name='new.webp').asset
+        with patch('generator.tasks.unindex_page.delay'), self.captureOnCommitCallbacks(execute=True):
+            response = self.client.delete(f'/generator/xml_pages/{deleted.pk}/')
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(XMLPage.objects.filter(pk=deleted.pk).exists())
+        self.assertEqual(self.sources(remaining), [asset.file.url])
+        self.assertTrue(remaining.images.filter(asset=asset).exists())
+        self.assertTrue(Path(asset.file.path).is_file())
+
+    def test_deleting_the_original_keeps_the_images_of_the_copy(self):
+        copy = self.duplicate(f'<Image src="./assets/{self.own}"/>')
+        self.assert_survives_deletion(self.page, copy)
+
+    def test_deleting_the_copy_keeps_the_images_of_the_original(self):
+        copy = self.duplicate(f'<Image src="./assets/{self.own}"/>')
+        self.assert_survives_deletion(copy, self.page)
+
+    def test_missing_and_external_urls_are_preserved_without_extra_links(self):
+        copy = self.duplicate(
+            f'<Image src="./assets/gone.png"/><Image src="./assets/{self.own}"/>'
+            '<Image src="https://iitr.ac.in/logo.png"/>'
+        )
+        self.assertEqual(
+            self.sources(copy), ['./assets/gone.png', copy.images.get().asset.file.url, 'https://iitr.ac.in/logo.png']
+        )
+
+    def test_images_with_the_same_name_stay_apart(self):
+        older = OLD_PREFIX + '_new.webp'
+        Path(self.xml_assets, older).write_bytes(make_image(fmt='WEBP', colour=(1, 2, 3)))
+        copy = self.duplicate(f'<Image src="./assets/{older}"/><Image src="./assets/{self.own}"/>')
+        self.assertEqual(self.sources(copy), self.sources(self.page))
+        self.assertEqual(len(set(self.sources(copy))), 2)
+        self.assertCountEqual(copy.images.values_list('name', flat=True), ['new.webp', 'new (2).webp'])

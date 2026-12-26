@@ -103,7 +103,9 @@ python manage.py migrate_central_images --dry-run
 python manage.py migrate_central_images
 ```
 
-The dry run validates source images and counts affected documents without writing. The import includes unused uploads named for the current page and images referenced under earlier page IDs. It rewrites quoted `./assets/` URLs in drafts, published XML and rendered HTML in place. No bulk republish is required. Missing or unsupported images keep their old URLs. Resolve any warnings and rerun the command. Matching files and links are reused.
+The dry run validates source images and counts affected documents without writing. The import includes unused uploads named for the current page and images referenced under earlier page IDs. It rewrites quoted `./assets/` URLs in drafts, published XML and rendered HTML in place. No bulk republish is required. If a document is not UTF-8, the command logs its path and page ID, skips that page and continues with the next one.
+
+Missing or unsupported images keep their old URLs. Preview, publishing and Hindi conversion still copy files referenced under `./assets/`, so keep the legacy directories and `PREVIEW_IMAGE_PATH` available until those references are gone. Resolve any warnings and rerun the command. Matching files and links are reused.
 
 Check the image picker, a preview and published English and Hindi pages. Verify that the central URLs serve the images, then restart the updated workers and resume editing. Keep legacy files for rollback until caches expire and all remaining references have been checked. Archive only verified obsolete copies. To roll back, restore the backup and previous code together. Reverting the code alone leaves the rewritten documents in place.
 

@@ -1,7 +1,7 @@
 """Keep the image picker and the references in both versions of a page in sync."""
 
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from django.conf import settings
 from django.db import transaction
@@ -14,6 +14,15 @@ from generator.utils.parse_xml import parse_xml_file
 def referenced_files(*documents):
     """Return storage names, or None if we cannot safely rule out existing references."""
     names = set()
+    media = urlsplit(settings.MEDIA_URL)
+    hosts = {
+        media.hostname,
+        urlsplit(settings.IITR_BASE_WEBSITE).hostname,
+        urlsplit(settings.CMSREDESIGN_BASE_URL).hostname,
+    }
+    hosts.update(host.lower() for host in settings.ALLOWED_HOSTS if host != '*')
+    hosts.discard(None)
+    prefix = media.path + 'assets/'
     for document in documents:
         if not document:
             continue
@@ -23,9 +32,16 @@ def referenced_files(*documents):
             return None
         for element in tree.iter():
             for value in element.attrib.values():
-                if value.startswith(settings.MEDIA_URL + 'assets/'):
-                    path = value.removeprefix(settings.MEDIA_URL).split('?', 1)[0].split('#', 1)[0]
-                    names.add(unquote(path))
+                if prefix not in value:
+                    continue
+                try:
+                    url = urlsplit(value)
+                except ValueError:
+                    continue
+                if url.scheme not in ('', 'http', 'https') or (url.netloc and url.hostname not in hosts):
+                    continue
+                if url.path.startswith(prefix):
+                    names.add(unquote(url.path.removeprefix(media.path)))
     return names
 
 

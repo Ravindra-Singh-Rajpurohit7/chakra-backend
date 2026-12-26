@@ -14,7 +14,7 @@ class FileSerializer(serializers.ModelSerializer):
     def get_link(self, obj):
         if not obj.folder.is_website_uploadable:
             path = obj.relative_path
-            path = path.strip('HTML')
+            path = path.removeprefix('HTML')
             return f'{IITR_BASE_WEBSITE}{path}'
         return None
 

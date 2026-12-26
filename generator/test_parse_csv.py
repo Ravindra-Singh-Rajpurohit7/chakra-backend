@@ -20,9 +20,13 @@ SHEET_URL = 'https://docs.google.com/spreadsheets/d/e/abc/pub?gid=1940484652&sin
 
 def csv_response(body):
     response = Mock(is_redirect=False)
-    response.iter_content.return_value = [body.encode('utf-8')]
+    response.iter_content.return_value = [body if isinstance(body, bytes) else body.encode('utf-8')]
     response.raise_for_status.return_value = None
     return response
+
+
+def cell_text(table):
+    return [[cell['innerText'] for cell in row['children']] for row in table['children']]
 
 
 @patch('generator.utils.parse_csv.requests.Session.get')
@@ -37,6 +41,21 @@ class ParseCsvTestCase(SimpleTestCase):
         self.assertEqual([cell['innerText'] for cell in header['children']], ['Name', 'Year'])
         self.assertEqual([cell['label'] for cell in header['children']], ['TableHeadCell', 'TableHeadCell'])
         self.assertEqual([cell['innerText'] for cell in row['children']], ['Guntu Ravikumar', '2024'])
+
+    def test_hindi_text_and_the_rupee_sign_come_through_unchanged(self, get):
+        get.return_value = csv_response('शुल्क,Name\n₹500,हिन्दी\n€20,Café\n')
+
+        self.assertEqual(cell_text(parse_csv(SHEET_URL)), [['शुल्क', 'Name'], ['₹500', 'हिन्दी'], ['€20', 'Café']])
+
+    def test_a_byte_order_mark_is_not_part_of_the_first_header(self, get):
+        get.return_value = csv_response('\ufeffFee,Name\n₹500,हिन्दी\n')
+
+        self.assertEqual(cell_text(parse_csv(SHEET_URL)), [['Fee', 'Name'], ['₹500', 'हिन्दी']])
+
+    def test_a_sheet_that_is_not_utf8_is_read_as_latin1(self, get):
+        get.return_value = csv_response('Name,Place\nRenée,Café\n'.encode('ISO-8859-1'))
+
+        self.assertEqual(cell_text(parse_csv(SHEET_URL)), [['Name', 'Place'], ['Renée', 'Café']])
 
     def test_fetch_is_bounded_by_timeout(self, get):
         get.return_value = csv_response('Name\nA\n')

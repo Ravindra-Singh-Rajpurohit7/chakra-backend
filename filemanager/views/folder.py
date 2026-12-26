@@ -17,6 +17,7 @@ from filemanager.serializers import FolderSerializer, RootFolderSerializer, SubF
 from filemanager.utils.check_permission import check_permission
 from filemanager.utils.file import create_file
 from filemanager.utils.folder import create_folder, get_folder_from_path
+from filemanager.utils.request_params import BAD_DESTINATION, NO_NEW_NAME, read_destination, read_new_name
 from filemanager.utils.sanitize_filename import sanitize
 from generator.utils.search_pages import queue_folder_indexing
 from generator.utils.transpiler import get_html_folder_from_xml_folder
@@ -108,8 +109,9 @@ class FolderViewSet(
 
     @action(methods=['post'], detail=True, url_name='copy_folder', url_path='copy_folder')
     def copy(self, request, pk):
-        data = request.data
-        destination_id = int(data.get('destination', None))
+        destination_id = read_destination(request)
+        if destination_id is None:
+            return HttpResponse(BAD_DESTINATION, status=status.HTTP_400_BAD_REQUEST)
         try:
             folder = Folder.objects.get(pk=pk)
         except Folder.DoesNotExist:
@@ -151,8 +153,9 @@ class FolderViewSet(
 
     @action(methods=['post'], detail=True, url_name='move_folder', url_path='move_folder')
     def move(self, request, pk):
-        data = request.data
-        destination_id = int(data.get('destination', None))
+        destination_id = read_destination(request)
+        if destination_id is None:
+            return HttpResponse(BAD_DESTINATION, status=status.HTTP_400_BAD_REQUEST)
         try:
             folder = Folder.objects.get(pk=pk)
         except Folder.DoesNotExist:
@@ -179,12 +182,14 @@ class FolderViewSet(
 
     @action(methods=['post'], detail=True, url_name='rename_folder', url_path='rename_folder')
     def rename(self, request, pk):
-        data = dict(request.data)
-        new_name = data.get('new_name', None)
-        if new_name:
-            new_name = new_name[0]
+        new_name = read_new_name(request)
+        if new_name is None:
+            return HttpResponse(NO_NEW_NAME, status=status.HTTP_400_BAD_REQUEST)
         new_name = sanitize(new_name)
-        folder = Folder.objects.get(pk=pk)
+        try:
+            folder = Folder.objects.get(pk=pk)
+        except Folder.DoesNotExist:
+            return HttpResponse('Folder doesnot found', status=status.HTTP_400_BAD_REQUEST)
         self.check_object_permissions(self.request, folder)
         old_name = folder.folder_name
 

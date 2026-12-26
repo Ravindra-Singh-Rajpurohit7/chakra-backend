@@ -58,4 +58,4 @@ class NodeSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Folder
-        fields = '__all__'
+        exclude = ['path_cache']

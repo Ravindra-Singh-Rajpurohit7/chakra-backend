@@ -2,7 +2,10 @@
 
 import io
 import os
+import shutil
 from hashlib import sha256
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from lxml import etree as ET
 from PIL import Image, ImageOps
@@ -86,9 +89,29 @@ def _referenced_assets(xml_path):
         tree = parse_xml_file(xml_path)
     except (OSError, ET.XMLSyntaxError):
         return set()
-    return {
-        value[len(ASSET_REF_PREFIX) :]
-        for element in tree.iter()
-        for value in element.attrib.values()
-        if value.startswith(ASSET_REF_PREFIX)
-    }
+    names = set()
+    for element in tree.iter():
+        for value in element.attrib.values():
+            if value.startswith(ASSET_REF_PREFIX):
+                name = unquote(urlsplit(value).path.removeprefix(ASSET_REF_PREFIX))
+                if name not in {'', '.', '..'} and not any(c in name for c in ('/', '\\', '\x00')):
+                    names.add(name)
+    return names
+
+
+def copy_legacy_images(xml_path, destination):
+    """Only references left on ./assets/ after migration need a local copy."""
+    directory = Path(xml_path).parent / 'assets'
+    target = Path(destination)
+    if not directory.is_dir() or directory.is_symlink() or target.is_symlink():
+        return
+    for name in _referenced_assets(xml_path):
+        source, output = directory / name, target / name
+        if source.is_symlink() or not source.is_file() or output.is_symlink():
+            continue
+        if output.is_file():
+            src, dst = source.stat(), output.stat()
+            if src.st_size == dst.st_size and dst.st_mtime_ns >= src.st_mtime_ns:
+                continue
+        target.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, output)

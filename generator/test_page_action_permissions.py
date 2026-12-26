@@ -72,7 +72,9 @@ class PageActionPermissionTests(APITestCase):
 
     def convert(self):
         with patch('generator.views.xmlpage.write_xml_hindi') as write_xml_hindi:
-            response = self.client.post(f'/generator/xml_pages/{self.page.pk}/convert_hindi/')
+            response = self.client.post(
+                f'/generator/xml_pages/{self.page.pk}/convert_hindi/', {'force_overwrite': True}
+            )
         return response, write_xml_hindi.delay
 
     def eng(self):

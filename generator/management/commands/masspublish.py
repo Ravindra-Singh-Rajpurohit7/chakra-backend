@@ -1,8 +1,7 @@
 from django.core.management.base import BaseCommand, CommandError
-from django.db.models import Q
 
 from filemanager.models import Folder
-from generator.models import Menu, XMLPage
+from generator.utils.publish_folder import publish_folder
 
 
 class Command(BaseCommand):
@@ -11,8 +10,6 @@ class Command(BaseCommand):
     """
 
     help = 'Publish all Pages in a folder (and its subfolders). '
-    error_list = list()
-    published_list = list()
 
     def add_arguments(self, parser) -> None:
         parser.add_argument(
@@ -21,8 +18,13 @@ class Command(BaseCommand):
             help='Path to the folder you want to publish. Publishes the Mail folder '
             '(excluing Departments/Folders having thier own Menu) when run without this arg',
         )
-        parser.add_argument('--all', action='store_true', help='Publish all pages in the folder and descendents')
-        parser.add_argument('--include-draft', action='store_true', help='Include draft pages in the publish')
+        parser.add_argument('--all', action='store_true', help='Also publish subfolders that have their own Menu')
+        parser.add_argument(
+            '--include-draft',
+            action='store_true',
+            help='Publish the draft of every page that has one, and the published file of the others. '
+            'Drafts are ignored without this arg',
+        )
 
     def handle(self, *args, **options) -> None:
         folder_path = options.get('folder_path', None)
@@ -40,34 +42,9 @@ class Command(BaseCommand):
                     'in your folder path which is not required?'
                 )
 
-        self.publish_for_a_folder(folder, options.get('all', False), options.get('include_draft', False))
+        summary = publish_folder(folder, options.get('all', False), options.get('include_draft', False))
+        self.stdout.write(f'Published {summary["published"]} pages, skipped {summary["skipped"]}')
 
-        if len(self.error_list) != 0:
-            error_str = ''
-            for page, err in self.error_list:
-                error_str += f'{page}: {err}\n'
-            raise CommandError(f'The following pages had problems publishing:\n {error_str}')
-
-    def publish_for_a_folder(self, folder, all_pages=False, include_draft=False):
-        if not all_pages and Menu.objects.filter(folder=folder).exists():
-            return
-
-        pages_to_publish = XMLPage.objects.filter(Q(file__in=folder.files.all()) | Q(draft_file__in=folder.files.all()))
-
-        for page in pages_to_publish:
-            success = False
-            message = ''
-            if page.file is not None:
-                success, message = page.publish(republish=True)
-            elif include_draft:
-                if page.draft_file is not None:
-                    success, message = page.publish(republish=False)
-                else:
-                    continue
-            if success:
-                print('Published ', page)
-            else:
-                self.error_list.append((page, message))
-
-        for f in folder.folders.all():
-            self.publish_for_a_folder(f, all_pages, include_draft)
+        if summary['failed']:
+            errors = '\n'.join(f'{page["id"]}: {page["title"]}: {page["message"]}' for page in summary['failed'])
+            raise CommandError(f'The following pages had problems publishing:\n{errors}')

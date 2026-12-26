@@ -171,11 +171,19 @@ def markdown_url(markdown: str):
     return {'innerText': markdown}
 
 
+def decode_csv(content: bytes) -> str:
+    """The sheet as text. Google publishes UTF-8; anything else is read as Latin-1."""
+    try:
+        # utf-8-sig also drops a byte order mark, which would end up in the first header.
+        return content.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        return content.decode('ISO-8859-1')
+
+
 def parse_csv(url):
-    # We deal with utf-8 encoded csv files as well as empty row
-    # data while reading the csv
+    # Empty cells are read as missing values and written as empty text.
     s = fetch_csv(url)
-    df = pandas.read_csv(io.StringIO(s.decode('ISO-8859-1')))
+    df = pandas.read_csv(io.StringIO(decode_csv(s)))
     df = df.convert_dtypes()
     df = df.astype(str)
     df = df.replace('<NA>', '')

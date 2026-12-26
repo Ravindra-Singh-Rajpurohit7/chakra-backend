@@ -24,24 +24,12 @@ class XMLPagePermission(IsAuthenticated):
             parent_node_pk = request.data.get('parent_node_pk', None)
             if parent_node_pk is None:
                 return True
-            ct = ContentType.objects.get(model='folder')
             try:
                 folder = Folder.objects.get(pk=parent_node_pk)
             except Folder.DoesNotExist:
                 return False
 
-            while folder.parent.parent is not None:
-                if Permission.objects.filter(
-                    Q(user=user) & Q(content_type=ct) & Q(object_id=folder.id) & Q(role=NODE_MAINTAINER)
-                ).exists():
-                    return True
-                folder = folder.parent
-            if Permission.objects.filter(
-                Q(user=user) & Q(content_type=ct) & Q(object_id=folder.id) & Q(role=NODE_MAINTAINER)
-            ).exists():
-                return True
-            else:
-                return False
+            return folder.maintainers.filter(user=user, role=NODE_MAINTAINER).exists()
 
     def has_object_permission(self, request, view, obj):
         if request.user.is_chakra_admin is True:

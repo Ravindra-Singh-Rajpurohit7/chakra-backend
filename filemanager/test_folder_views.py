@@ -60,6 +60,60 @@ class FolderMoveTests(FolderViewTestCase):
         self.assertEqual(folder.parent, self.root)
 
 
+class FolderBadInputTests(FolderViewTestCase):
+    """Copy, move and rename answer 400 for a request they can't use, not 500."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = Folder.objects.create(folder_name='CSE', parent=self.root)
+
+    def post(self, action, data=None, pk=None, **kwargs):
+        return self.client.post(f'/filemanager/folder/{pk or self.folder.pk}/{action}/', data or {}, **kwargs)
+
+    def assert_refused(self, response, message):
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.content.decode(), message)
+        self.folder.refresh_from_db()
+        self.assertEqual((self.folder.folder_name, self.folder.parent), ('CSE', self.root))
+        self.assertEqual(Folder.objects.count(), 2)
+
+    def test_copy_and_move_need_a_destination(self):
+        for action in ('copy_folder', 'move_folder'):
+            for data in ({}, {'destination': ''}, {'destination': 'abc'}):
+                with self.subTest(action=action, data=data):
+                    self.assert_refused(self.post(action, data), 'destination must be the id of a folder')
+
+    def test_copy_and_move_refuse_a_destination_that_is_not_a_number_in_json(self):
+        for action in ('copy_folder', 'move_folder'):
+            for destination in (None, 'abc', [1]):
+                with self.subTest(action=action, destination=destination):
+                    response = self.post(action, {'destination': destination}, format='json')
+                    self.assert_refused(response, 'destination must be the id of a folder')
+
+    def test_copy_and_move_refuse_a_destination_that_does_not_exist(self):
+        for action in ('copy_folder', 'move_folder'):
+            with self.subTest(action=action):
+                self.assert_refused(self.post(action, {'destination': 999999}), 'destination folder doesnot found')
+
+    def test_rename_needs_a_new_name(self):
+        for data in ({}, {'new_name': ''}, {'new_name': '   '}):
+            with self.subTest(data=data):
+                self.assert_refused(self.post('rename_folder', data), 'new_name is required')
+
+    def test_rename_of_a_folder_that_does_not_exist_is_refused(self):
+        response = self.post('rename_folder', {'new_name': 'ECE'}, pk=999999)
+        self.assert_refused(response, 'Folder doesnot found')
+
+    def test_rename_takes_the_whole_name_from_a_form_and_from_json(self):
+        for new_name, kwargs in (('ECE', {}), ('Mech', {'format': 'json'})):
+            with self.subTest(new_name=new_name):
+                response = self.post('rename_folder', {'new_name': new_name}, **kwargs)
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.folder.refresh_from_db()
+                self.assertEqual(self.folder.folder_name, new_name)
+                self.assertTrue(os.path.isdir(self.folder.path))
+
+
 class FolderCreateNodeTests(FolderViewTestCase):
     """The create_node action in filemanager.views.folder.FolderViewSet."""
 

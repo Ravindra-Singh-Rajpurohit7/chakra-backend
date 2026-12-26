@@ -2,19 +2,23 @@ import json
 
 from celery import shared_task
 from django.core.cache import cache
-from django.db.models import Q
 
 from filemanager.models import Folder
+from generator.constants import CACHE_PUBLISH_ALL_TIMEOUT
 from generator.models import XMLPage
 from generator.utils import search
 from generator.utils.menu import read_menu
+from generator.utils.publish_folder import publish_folder, publish_result_key
 
 # TODO: Refactor circular imports by removing scoped imports
 
 
 @shared_task
-def publish_for_a_folder(folder_pk, level, all_pages=True, include_draft=False, **kwargs):
-    help_publish_folder(folder_pk=folder_pk, level=level, all_pages=all_pages, include_draft=include_draft, **kwargs)
+def publish_for_a_folder(folder_pk, all_pages=True, include_draft=False):
+    summary = publish_folder(Folder.objects.get(pk=folder_pk), all_pages, include_draft)
+    cache.set(publish_result_key(folder_pk), summary, CACHE_PUBLISH_ALL_TIMEOUT)
+    cache.delete(str(folder_pk))
+    return summary
 
 
 @shared_task(ignore_result=True)
@@ -52,32 +56,3 @@ def create_hindi_menu(instance, **kwargs):
         hindiMenu = json.dumps(build_hindi_menu(menuList))
         cache.delete(hindi_folder.id)
         Menu.objects.create(menu=str(hindiMenu), folder=hindi_folder)
-
-
-def help_publish_folder(folder_pk, level, all_pages=True, include_draft=False, **kwargs):
-    folder = Folder.objects.get(id=folder_pk)
-    pages_to_publish = XMLPage.objects.filter(Q(file__in=folder.files.all()) | Q(draft_file__in=folder.files.all()))
-
-    for page in pages_to_publish:
-        print(page)
-        success = False
-        message = ''
-        if include_draft:
-            if page.draft_file is not None:
-                success, message = page.publish(republish=False)
-            elif page.file:
-                success, message = page.publish(republish=True)
-        elif page.file:
-            success, message = page.publish(republish=True)
-
-        if success:
-            print('Published ', page)
-        else:
-            print('Failed', page)
-
-    for f in folder.folders.all():
-        help_publish_folder(f.pk, level + 1, all_pages, include_draft)
-
-    if level == 0:
-        folder_id = kwargs['folder_id']
-        cache.delete(folder_id)

@@ -8,7 +8,7 @@ from filemanager.utils.sanitize_filename import sanitize
 class SubFolderSerializer(serializers.ModelSerializer):
     class Meta:
         model = Folder
-        fields = '__all__'
+        exclude = ['path_cache']
 
 
 class FolderSerializer(serializers.ModelSerializer):
@@ -25,7 +25,7 @@ class FolderSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Folder
-        fields = '__all__'
+        exclude = ['path_cache']
         read_only_fields = ['is_website_uploadable']
 
 
@@ -34,8 +34,8 @@ class RootFolderSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Folder
-        fields = '__all__'
+        exclude = ['path_cache']
 
     # this is done for get_all_folders view in permission.py
     def get_path(self, obj):
-        return obj.relative_path.strip('XML/')
+        return obj.relative_path.removeprefix('XML/')

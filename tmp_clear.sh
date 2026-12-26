@@ -1,5 +1,9 @@
 #!/bin/sh
 
+# Clean up old preview files
+matchdir="/media_files/preview"
+find "$matchdir" -mtime +1 -type f -delete 2>/dev/null
+
 # Clean up Chakra temporary files/directories in /tmp older than 1 day
 find /tmp -maxdepth 1 -name "chakra_*" -mtime +1 -type d -exec rm -rf {} + 2>/dev/null
 

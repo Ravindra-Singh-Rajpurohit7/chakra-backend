@@ -10,6 +10,7 @@ from django.db.models import Q
 from lxml import etree as ET
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import NotFound
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -37,22 +38,30 @@ from generator.serializers.xmlpage import XMLPageSerializer
 from generator.tasks import unindex_page, write_xml_hindi
 from generator.utils.get_faculty_details import get_faculty_details
 from generator.utils.head_component import get_head_component
+from generator.utils.images import copy_legacy_images
 from generator.utils.page_assets import sync_page_images
 from generator.utils.parse_xml import json_from_file, parse_xml_file
 from generator.utils.write_meta import get_breadcrumb_children, get_new_json
 from generator.utils.write_xml import json_to_xml, write_xml
 
+HINDI_VERSION_EXISTS = 'A Hindi version of this page already exists. Converting again will overwrite it.'
 
-def title_used_in_folder(title, folder_pk):
+
+def title_used_in_folder(title, folder_pk, except_pk=None):
     """Whether a page in the folder already has this title or its file names.
 
     Titles only have to be unique inside a folder: most folders have an `index`.
+    A page being renamed passes its own pk as `except_pk`.
     """
     # TODO: Conditional Aggregation in below query
-    return XMLPage.objects.filter(
-        (Q(title=title) | Q(file__file_name=f'{title}.xml') | Q(draft_file__file_name=f'{title}.xml.draft'))
-        & (Q(file__folder__pk=folder_pk) | Q(draft_file__folder__pk=folder_pk))
-    ).exists()
+    return (
+        XMLPage.objects.filter(
+            (Q(title=title) | Q(file__file_name=f'{title}.xml') | Q(draft_file__file_name=f'{title}.xml.draft'))
+            & (Q(file__folder__pk=folder_pk) | Q(draft_file__folder__pk=folder_pk))
+        )
+        .exclude(pk=except_pk)
+        .exists()
+    )
 
 
 class XMLPageViewset(
@@ -70,6 +79,17 @@ class XMLPageViewset(
     http_method_names = ['get', 'post', 'put', 'delete']
     permission_classes = (IsAuthenticated, XMLPagePermission)
     serializer_class = XMLPageSerializer
+    # An id that isn't a number never reaches an action: the URL doesn't match.
+    lookup_value_regex = r'\d+'
+
+    def _get_page(self, pk):
+        """The page with this id. Raises NotFound, which is answered with a 404."""
+        try:
+            return XMLPage.objects.get(pk=int(pk))
+        except (XMLPage.DoesNotExist, TypeError, ValueError):
+            # Some actions used to answer under `msg` and others under `error`.
+            message = 'XMLPage does not exist'
+            raise NotFound({'msg': message, 'error': message}) from None
 
     def retrieve(self, request, pk):
         """
@@ -79,14 +99,7 @@ class XMLPageViewset(
         if pk is None:
             return Response({'error': 'Bad Request'}, status.HTTP_400_BAD_REQUEST)
 
-        try:
-            xml_page_obj = XMLPage.objects.get(pk=pk)
-        except XMLPage.DoesNotExist:
-            return Response({'msg': 'XMLPage does not exist'}, status=status.HTTP_404_NOT_FOUND)
-        except ValueError as ve:
-            return Response({'error': f'{ve}'}, status.HTTP_404_NOT_FOUND)
-        except AttributeError as ae:
-            return Response({'error': f'{ae}'}, status.HTTP_404_NOT_FOUND)
+        xml_page_obj = self._get_page(pk)
 
         self.check_object_permissions(request, xml_page_obj)
 
@@ -192,10 +205,7 @@ class XMLPageViewset(
         Save the XML for the Draft Page
         """
 
-        try:
-            xml_page_obj = XMLPage.objects.get(pk=pk)
-        except XMLPage.DoesNotExist:
-            return Response({'msg': 'XMLPage does not exist'}, status=status.HTTP_404_NOT_FOUND)
+        xml_page_obj = self._get_page(pk)
 
         self.check_object_permissions(request, xml_page_obj)
 
@@ -227,10 +237,7 @@ class XMLPageViewset(
         )
 
     def destroy(self, request, pk):
-        try:
-            xml_page_obj = XMLPage.objects.get(pk=pk)
-        except XMLPage.DoesNotExist:
-            return Response({'msg': 'XMLPage does not exist'}, status=status.HTTP_404_NOT_FOUND)
+        xml_page_obj = self._get_page(pk)
 
         self.check_object_permissions(request, xml_page_obj)
 
@@ -268,10 +275,7 @@ class XMLPageViewset(
 
     @action(methods=['get'], detail=True, name='get_logs')
     def get_logs(self, request, pk):
-        try:
-            xmlpage = XMLPage.objects.get(id=int(pk))
-        except XMLPage.DoesNotExist:
-            return Response({'error': 'XMLPage does not exist'}, status.HTTP_404_NOT_FOUND)
+        xmlpage = self._get_page(pk)
 
         log_queryset = xmlpage.page_logs.all()
         self.check_object_permissions(request, xmlpage)
@@ -280,10 +284,7 @@ class XMLPageViewset(
 
     @action(methods=['get'], detail=True, name='get_logs')
     def get_shorturls(self, request, pk):
-        try:
-            xmlpage = XMLPage.objects.get(id=int(pk))
-        except XMLPage.DoesNotExist:
-            return Response({'error': 'Invalid XMLPage id'}, status=status.HTTP_404_NOT_FOUND)
+        xmlpage = self._get_page(pk)
         self.check_object_permissions(request, xmlpage)
         shorturls = xmlpage.shorturl.all().order_by('-id')
         serializer = ShortUrlRetrieveSerializer(shorturls, many=True)
@@ -291,10 +292,7 @@ class XMLPageViewset(
 
     @action(methods=['get'], detail=True, name='get_page_maintainers')
     def get_page_maintainers(self, request, pk):
-        try:
-            xmlpage = XMLPage.objects.get(id=int(pk))
-        except XMLPage.DoesNotExist:
-            return Response({'error': 'XMLPage does not exist'}, status.HTTP_404_NOT_FOUND)
+        xmlpage = self._get_page(pk)
 
         self.check_object_permissions(request, xmlpage)
         response = []
@@ -330,11 +328,7 @@ class XMLPageViewset(
 
     @action(methods=['post'], detail=True, name='duplicate_page')
     def duplicate_page(self, request, pk):
-        xmlpage = None
-        try:
-            xmlpage = XMLPage.objects.get(id=int(pk))
-        except XMLPage.DoesNotExist:
-            return Response({'error': 'XMLPage does not exist'}, status.HTTP_404_NOT_FOUND)
+        xmlpage = self._get_page(pk)
 
         node_maintainer = xmlpage.get_node_maintainers_permissions.filter(user=request.user).exists()
         if not node_maintainer and not request.user.is_chakra_admin:
@@ -373,9 +367,6 @@ class XMLPageViewset(
             if meta.get('name') == 'title':
                 meta.set('content', title)
 
-        for image in myroot.iter('Image'):
-            image.set('src', '')
-
         tree.write(path_duplicate_file)
         sync_page_images(duplicate_xmlpage)
 
@@ -385,15 +376,7 @@ class XMLPageViewset(
 
     @action(methods=['get'], detail=True, name='get_link')
     def page_info(self, request, pk):
-        xmlpage = None
-        try:
-            xmlpage = XMLPage.objects.get(id=int(pk))
-        except XMLPage.DoesNotExist:
-            return Response({'error': 'XMLPage does not exist'}, status.HTTP_404_NOT_FOUND)
-        except ValueError as ve:
-            return Response({'error': f'{ve}'}, status.HTTP_404_NOT_FOUND)
-        except AttributeError as ae:
-            return Response({'error': f'{ae}'}, status.HTTP_404_NOT_FOUND)
+        xmlpage = self._get_page(pk)
 
         node_maintainer = xmlpage.get_node_maintainers_permissions.filter(user=request.user).exists()
         page_maintainer = xmlpage.page_maintainers.filter(user=request.user).exists()
@@ -413,10 +396,7 @@ class XMLPageViewset(
 
     @action(methods=['get'], detail=True, url_name='restore_publish', url_path='restore_publish')
     def restore_publish(self, request, pk):
-        try:
-            xmlpage = XMLPage.objects.get(id=int(pk))
-        except XMLPage.DoesNotExist:
-            return Response({'error': 'XMLPage does not exist'}, status.HTTP_404_NOT_FOUND)
+        xmlpage = self._get_page(pk)
 
         self.check_object_permissions(request, xmlpage)
 
@@ -436,11 +416,7 @@ class XMLPageViewset(
 
     @action(methods=['put'], detail=True, name='update_head')
     def update_head(self, request, pk):
-        xml_page_obj = None
-        try:
-            xml_page_obj = XMLPage.objects.get(id=int(pk))
-        except XMLPage.DoesNotExist:
-            return Response({'error': 'XMLPage does not exist'}, status.HTTP_404_NOT_FOUND)
+        xml_page_obj = self._get_page(pk)
 
         self.check_object_permissions(request, xml_page_obj)
 
@@ -450,6 +426,8 @@ class XMLPageViewset(
 
         # see if existing page title is different from new title, and if new title is not blank(or only whitespace)
         if xml_page_obj.title != page_title and len(page_title.replace(' ', '')) != 0:
+            if title_used_in_folder(page_title, xml_page_obj.get_folder.pk, except_pk=xml_page_obj.pk):
+                return Response({'msg': 'Page with given name already exists'}, status=status.HTTP_400_BAD_REQUEST)
             xml_page_obj.title = page_title
             xml_page_obj.save()
 
@@ -506,15 +484,7 @@ class XMLPageViewset(
 
     @action(detail=True, methods=['get'], url_path='eng', url_name='eng', permission_classes=[IsNodeOrPageMaintainer])
     def get_eng_json(self, request, pk):
-        xmlpage = None
-        try:
-            xmlpage = XMLPage.objects.get(id=int(pk))
-        except XMLPage.DoesNotExist:
-            return Response({'error': 'XMLPage does not exist'}, status.HTTP_404_NOT_FOUND)
-        except ValueError as ve:
-            return Response({'error': f'{ve}'}, status.HTTP_404_NOT_FOUND)
-        except AttributeError as ae:
-            return Response({'error': f'{ae}'}, status.HTTP_404_NOT_FOUND)
+        xmlpage = self._get_page(pk)
 
         self.check_object_permissions(request, xmlpage)
 
@@ -529,11 +499,11 @@ class XMLPageViewset(
         elif os.path.exists(f'{eng_folder_name}/{title}.xml.draft'):
             xml_path = f'{eng_folder_name}/{title}.xml.draft'
         else:
-            xml_eng = XMLPage.objects.get(title=title)
-            if xml_eng.file:
-                xml_path = xml_eng.file.path
-            else:
-                xml_path = xml_eng.draft_file.path
+            # Hindi pages used to be named after the title, which a renamed English page doesn't share with its file.
+            matches = [page for page in XMLPage.objects.filter(title=title) if page.get_folder.path == eng_folder_name]
+            if len(matches) != 1:
+                return Response({'msg': 'The English page was not found'}, status=status.HTTP_404_NOT_FOUND)
+            xml_path = (matches[0].file or matches[0].draft_file).path
 
         json_data, id = json_from_file(xml_path)
         return Response(
@@ -542,11 +512,7 @@ class XMLPageViewset(
 
     @action(methods=['post'], detail=True, name='convert_to_hindi', permission_classes=[IsNodeMaintainer])
     def convert_hindi(self, request, pk):
-        xmlpage = None
-        try:
-            xmlpage = XMLPage.objects.get(id=int(pk))
-        except XMLPage.DoesNotExist:
-            return Response({'error': 'XMLPage does not exist'}, status.HTTP_404_NOT_FOUND)
+        xmlpage = self._get_page(pk)
 
         self.check_object_permissions(request, xmlpage)
 
@@ -559,20 +525,12 @@ class XMLPageViewset(
             xmlpage.draft_file.folder.path if xmlpage.draft_file else xmlpage.file.folder.path, True
         )
         try:
-            hindi_qs = XMLPage.objects.filter(
-                (Q(draft_file__folder=hindi_folder) | Q(file__folder=hindi_folder)) & Q(title=xmlpage.title)
-            )
-
-            if hindi_qs.exists():
-                xml_page_hindi_obj = hindi_qs.get()
-            else:
-                xml_page_hindi_obj = XMLPage.objects.create(title=f'{xmlpage.title}')
-            if not xml_page_hindi_obj.draft_file:
-                draft_file = create_file(
-                    parent_folder=hindi_folder, file_name=f'{xmlpage.title}.xml.draft', override=False
-                )
-                xml_page_hindi_obj.draft_file = draft_file
-                xml_page_hindi_obj.save()
+            # The two pages share a file name, not a title: renaming a page leaves its file and its address alone.
+            draft_name = f'{xmlpage.file.file_name}.draft' if xmlpage.file else xmlpage.draft_file.file_name
+            xml_page_hindi_obj = XMLPage.objects.filter(
+                Q(draft_file__folder=hindi_folder, draft_file__file_name=draft_name)
+                | Q(file__folder=hindi_folder, file__file_name=draft_name.removesuffix('.draft'))
+            ).first()
 
             if cache.get(str(pk)):
                 task = AsyncResult(cache.get(str(pk)))
@@ -580,7 +538,19 @@ class XMLPageViewset(
                 if data == 'PENDING':
                     return Response({'error': 'Page Conversion is already in Progress'}, status=status.HTTP_200_OK)
 
-            sync_page_images(xml_page_hindi_obj, incoming=xmlpage.draft_file or xmlpage.file)
+            if xml_page_hindi_obj is None:
+                xml_page_hindi_obj = XMLPage.objects.create(title=f'{xmlpage.title}')
+            elif str(request.data.get('force_overwrite')).lower() != 'true':
+                return Response({'msg': HINDI_VERSION_EXISTS}, status=status.HTTP_409_CONFLICT)
+
+            if not xml_page_hindi_obj.draft_file:
+                draft_file = create_file(parent_folder=hindi_folder, file_name=draft_name, override=False)
+                xml_page_hindi_obj.draft_file = draft_file
+                xml_page_hindi_obj.save()
+
+            source = xmlpage.draft_file or xmlpage.file
+            copy_legacy_images(source.path, os.path.join(hindi_folder.path, 'assets'))
+            sync_page_images(xml_page_hindi_obj, incoming=source)
             task = write_xml_hindi.delay(page_data, xml_page_hindi_obj.draft_file.path, str(pk), xml_page_hindi_obj.pk)
             cache.set(str(pk), task.id, CACHE_HINDI_CONVERSION_TIMEOUT)
 

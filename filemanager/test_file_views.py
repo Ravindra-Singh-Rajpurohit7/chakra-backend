@@ -100,6 +100,45 @@ class FileCopyTests(StaticFolderTestCase):
         self.assertEqual(os.listdir(self.static.path), ['data.csv'])
 
 
+class FileBadInputTests(StaticFolderTestCase):
+    """Copy, move and rename answer 400 for a request they can't use, not 500."""
+
+    def setUp(self):
+        super().setUp()
+        self.file = self.add(self.ordinary, 'notes.html')
+
+    def post(self, action, data=None, **kwargs):
+        return self.client.post(f'/filemanager/files/{self.file.pk}/{action}/', data or {}, **kwargs)
+
+    def assert_refused(self, response, message):
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.content.decode(), message)
+        self.assertEqual(os.listdir(self.ordinary.path), ['notes.html'])
+        self.assertEqual(File.objects.count(), 1)
+
+    def test_copy_and_move_need_a_destination(self):
+        for action in ('copy_file', 'move_file'):
+            for data in ({}, {'destination': ''}, {'destination': 'abc'}):
+                with self.subTest(action=action, data=data):
+                    self.assert_refused(self.post(action, data), 'destination must be the id of a folder')
+
+    def test_copy_and_move_refuse_a_destination_that_does_not_exist(self):
+        for action in ('copy_file', 'move_file'):
+            with self.subTest(action=action):
+                self.assert_refused(self.post(action, {'destination': 999999}), 'destination folder doesnot found')
+
+    def test_rename_needs_a_new_name(self):
+        for data in ({}, {'new_name': ''}):
+            with self.subTest(data=data):
+                self.assert_refused(self.post('rename_file', data), 'new_name is required')
+
+    def test_rename_takes_the_whole_name_from_json(self):
+        response = self.post('rename_file', {'new_name': 'minutes.html'}, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(os.listdir(self.ordinary.path), ['minutes.html'])
+
+
 class ZipUploadTests(StaticFolderTestCase):
     def unzip(self, folder, members):
         upload = SimpleUploadedFile('bundle.zip', make_zip(members), content_type='application/zip')
@@ -132,3 +171,43 @@ class ZipUploadTests(StaticFolderTestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(os.listdir(os.path.join(self.ordinary.path, 'site')), ['index.html'])
         self.assertTrue(Folder.objects.get(folder_name='site', parent=self.ordinary).is_website_uploadable)
+
+
+class FileDownloadTests(StaticFolderTestCase):
+    """The download action in filemanager.views.file.FileViewSet."""
+
+    def download(self, file):
+        return self.client.get(f'/filemanager/files/{file.pk}/download/')
+
+    def assert_saved_as(self, name, header):
+        response = self.download(self.add(self.ordinary, name, body=b'%PDF-1.4 notice'))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response['Content-Disposition'], header)
+        self.assertEqual(b''.join(response.streaming_content), b'%PDF-1.4 notice')
+
+    def test_download_quotes_a_filename_holding_spaces(self):
+        self.assert_saved_as('annual report.pdf', 'attachment; filename="annual report.pdf"')
+
+    def test_download_quotes_a_filename_holding_a_comma(self):
+        self.assert_saved_as('report, final.pdf', 'attachment; filename="report, final.pdf"')
+
+    def test_download_keeps_a_filename_that_is_not_ascii(self):
+        self.assert_saved_as(
+            'सूचना.pdf', "attachment; filename*=utf-8''%E0%A4%B8%E0%A5%82%E0%A4%9A%E0%A4%A8%E0%A4%BE.pdf"
+        )
+
+    def test_download_is_streamed_with_the_type_of_the_file(self):
+        response = self.download(self.add(self.ordinary, 'notice.pdf', body=b'%PDF-1.4'))
+
+        self.assertTrue(response.streaming)
+        self.assertEqual(response['Content-Type'], 'application/pdf')
+        self.assertEqual(response['Content-Length'], '8')
+
+    def test_download_of_a_file_missing_on_disk_is_not_found(self):
+        file = self.add(self.ordinary, 'notice.pdf')
+        os.remove(file.path)
+
+        response = self.download(file)
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)

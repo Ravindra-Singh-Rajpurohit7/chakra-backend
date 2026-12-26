@@ -17,6 +17,7 @@ from generator.permissions.publish import FacultyProfilePermission
 from generator.serializers import XMLPageSerializer
 from generator.tasks import publish_for_a_folder
 from generator.utils.get_faculty_details import get_faculty_details
+from generator.utils.publish_folder import publish_result_key
 
 
 class PublishPageView(APIView):
@@ -114,13 +115,13 @@ class PublishAllPageView(APIView):
 
             "folder_pk" : pk of the folder which needs to be published
             "include_draft": boolean to publish draft too
-            "all": boolean to Publish in pages as well as descendants
+            "all": boolean to also publish subfolders that have their own Menu (default true)
 
         }
         """
 
         folder_pk = request.data.get('folder_pk', None)
-        all = True
+        all_pages = request.data.get('all', True)
         include_draft = request.data.get('include_draft', False)
 
         try:
@@ -129,32 +130,52 @@ class PublishAllPageView(APIView):
             return Response({'msg': 'Foldr does not exist'}, status=status.HTTP_404_NOT_FOUND)
 
         self.check_object_permissions(request, folder_obj)
-        task = publish_for_a_folder.delay(
-            folder_pk=folder_obj.pk, level=0, all_pages=all, include_draft=include_draft, **{'folder_id': folder_pk}
-        )
+        cache.delete(publish_result_key(folder_obj.pk))
+        task = publish_for_a_folder.delay(folder_pk=folder_obj.pk, all_pages=all_pages, include_draft=include_draft)
         cache.set(str(folder_pk), task.id, CACHE_PUBLISH_ALL_TIMEOUT)
 
         return Response({'msg': 'Publishing folder in progress'}, status=status.HTTP_200_OK)
 
 
 class PollStateAPIView(APIView):
+    """
+    State of the last publish of a folder: PENDING, SUCCESS or FAILURE.
+    A finished publish also has the counts and the pages that failed.
+    """
+
     http_method_names = [
         'get',
     ]
     permission_classes = (IsAuthenticated,)
 
     def get(self, request):
-        folder_id = request.GET['folder_id']
-        if folder_id:
-            if cache.get(str(folder_id)):
-                task = AsyncResult(cache.get(str(folder_id)))
-                data = task.result or task.state
-            else:
-                return Response({'msg': 'SUCCESS'}, status=status.HTTP_200_OK)
-        else:
+        folder_id = request.GET.get('folder_id')
+        if not folder_id:
             return Response({'msg': 'No folder_id in parametrs'}, status=status.HTTP_400_BAD_REQUEST)
 
-        if data != 'PENDING':
-            return Response({'msg': 'SUCCESS'}, status=status.HTTP_200_OK)
+        task_id = cache.get(str(folder_id))
+        if task_id:
+            task = AsyncResult(task_id)
+            if not task.ready():
+                return Response({'msg': 'PENDING'}, status=status.HTTP_200_OK)
+            if not task.successful():
+                return Response({'msg': 'FAILURE'}, status=status.HTTP_200_OK)
+            summary = task.result
         else:
-            return Response({'msg': 'PENDING'}, status=status.HTTP_200_OK)
+            summary = cache.get(publish_result_key(folder_id))
+
+        # Hindi conversions share these cache keys and have no summary
+        if not isinstance(summary, dict):
+            return Response({'msg': 'SUCCESS'}, status=status.HTTP_200_OK)
+
+        failed = [{'id': page['id'], 'title': page['title']} for page in summary['failed']]
+        return Response(
+            {
+                'msg': 'FAILURE' if failed else 'SUCCESS',
+                'published': summary['published'],
+                'skipped': summary['skipped'],
+                'failed': len(failed),
+                'failed_pages': failed,
+            },
+            status=status.HTTP_200_OK,
+        )
